@@ -1,47 +1,42 @@
-import type { ActiveOrder, Contract, FlightPlan, Ship, Voyage } from '../shared/document';
-import { toggleCargo } from '../features/cargo';
-import { FUEL_CAPACITY, INITIAL_PLAN } from '../features/maneuvers';
-import { acceptOrder } from '../features/orders';
-import { endTime } from '../features/replay';
+import type { TowPlan, Voyage } from '../shared/document';
+import { INITIAL_PLAN } from '../features/maneuvers';
 
 export interface Session {
   time: number;
-  ship: Ship;
-  cargoIds: readonly string[];
-  order: ActiveOrder | null;
-  plan: FlightPlan;
-  credits: number;
+  fuel: number;
+  /** Completed launches, successful or not. */
   voyages: number;
-  archive: Voyage | null;
+  /** Recoveries that satisfied the double berth condition. */
+  salvaged: number;
+  credits: number;
+  plan: TowPlan;
+  archive: Voyage[];
+  /** The derelict has been recovered this session. */
+  recovered: boolean;
 }
 
+export const START_FUEL = 95;
+
 export const initialSession: Session = {
-  time: 0, ship: { port: 'dawn', fuel: FUEL_CAPACITY }, cargoIds: [], order: null,
-  plan: INITIAL_PLAN, credits: 0, voyages: 0, archive: null,
+  time: 0, fuel: START_FUEL, voyages: 0, salvaged: 0, credits: 0,
+  plan: INITIAL_PLAN, archive: [], recovered: false,
 };
 
-export function dockAndSettle(session: Session, voyage: Voyage): Session {
-  const docked = voyage.events.some(event => event.kind === 'dock');
-  const delivered = voyage.result === 'delivered';
+export function settleVoyage(session: Session, voyage: Voyage): Session {
+  const last = voyage.frames.at(-1)!;
   return {
-    time: endTime(voyage),
-    ship: { port: docked ? voyage.order.target : voyage.origin, fuel: voyage.frames.at(-1)!.fuel },
-    cargoIds: delivered ? session.cargoIds.filter(id => !voyage.order.cargoIds.includes(id)) : session.cargoIds,
-    order: null, plan: INITIAL_PLAN, credits: session.credits + voyage.reward,
-    voyages: session.voyages + 1, archive: voyage,
+    ...session,
+    time: last.time,
+    fuel: Math.max(0, last.fuel),
+    voyages: session.voyages + 1,
+    salvaged: session.salvaged + (voyage.result === 'salvaged' ? 1 : 0),
+    credits: session.credits + voyage.reward,
+    recovered: session.recovered || voyage.result === 'salvaged',
+    archive: [voyage, ...session.archive].slice(0, 6),
   };
 }
 
-export function bookOrder(session: Session, contract: Contract): Session {
-  if (session.order || session.ship.port !== contract.origin) return session;
-  return { ...session, order: acceptOrder(contract, session.time) };
-}
-
-export function changeCargo(session: Session, id: string): Session {
-  return { ...session, cargoIds: toggleCargo(session.cargoIds, id) };
-}
-
 export function refuel(session: Session): Session {
-  if (session.ship.fuel >= FUEL_CAPACITY) return session;
-  return { ...session, time: session.time + 6, ship: { ...session.ship, fuel: FUEL_CAPACITY } };
+  if (session.fuel >= START_FUEL) return session;
+  return { ...session, time: session.time + 6, fuel: START_FUEL };
 }

@@ -1,5 +1,8 @@
 export const FIELD_WIDTH = 670;
 export const FIELD_HEIGHT = 440;
+export const CHART_WIDTH = FIELD_WIDTH;
+export const CHART_HEIGHT = FIELD_HEIGHT;
+
 
 export const stars = Array.from({ length: 330 }, (_, index) => {
   const noise = (seed: number) => {

@@ -1,47 +1,56 @@
 import { Fuel, Orbit, RotateCcw } from 'lucide-react';
+import { RESULT_LABEL } from '../shared/document';
 import { round } from '../shared/geometry';
-import { CargoPanel } from '../features/cargo';
-import { FUEL_CAPACITY, PlanPanel } from '../features/maneuvers';
-import { OrbitPanel, port, portState } from '../features/orbits';
-import { OrdersPanel } from '../features/orders';
-import { ReplayPanel, sampleVoyage } from '../features/replay';
+import { FUEL_CAPACITY, PlanPanel, SalvagePanel } from '../features/maneuvers';
+import { OrbitPanel } from '../features/orbits';
+import { ReplayPanel } from '../features/replay';
+import { sampleVoyage } from '../features/replay/lib/sample';
 import { useFreight } from './useFreight';
 
 export function App() {
   const game = useFreight();
-  const { session, flight, cursor, forecast, mass } = game;
-  const reviewing = cursor !== null && session.archive;
-  const voyage = flight || (reviewing ? session.archive : null);
-  const time = flight ? game.clock : (cursor ?? session.time);
-  const frame = voyage ? sampleVoyage(voyage, time) : {
-    time, ...portState(session.ship.port, time), fuel: session.ship.fuel, mass,
-  };
-  const trail = voyage ? [...voyage.frames.filter(point => point.time < time), frame] : (forecast?.frames ?? []);
-  const state = flight ? '航行中' : reviewing ? '航程回放' : '停泊中';
+  const { session, flight, cursor, preview, pair, compare } = game;
+  const replaying = cursor !== null && !flight;
+  const liveFrame = flight
+    ? sampleVoyage(flight, game.clock)
+    : replaying
+      ? sampleVoyage(pair[compare], cursor)
+      : preview.trace.voyage.frames[0];
+  const frame = liveFrame;
+  const voyage = flight ?? pair[compare];
+  const trail = flight
+    ? [...flight.frames.filter(point => point.time < frame.time), frame]
+    : replaying
+      ? [...voyage.frames.filter(point => point.time <= frame.time), frame]
+      : preview.trace.voyage.frames;
+  const bounds = flight || replaying ? voyage.frames : preview.trace.voyage.frames;
+  const mode = flight ? '拖曳进行中' : replaying ? '航程回放' : '拖曳预览';
+  const forecast = !flight && !replaying;
   return <main className="workspace">
     <header className="top">
-      <div className="brand"><Orbit size={30} /><div><span>ORBITAL FREIGHT</span><h1>远星邮航</h1></div></div>
+      <div className="brand"><Orbit size={30} /><div><span>ORBITAL SALVAGE</span><h1>远星拖航</h1><small className="tagline">失效卫星回收作业</small></div></div>
       <div className="telemetry">
-        <div><span>飞船状态</span><strong>{state === '停泊中' ? port(session.ship.port).name : state}</strong></div>
+        <div><span>作业状态</span><strong>{flight ? '航行中' : replaying ? '回放' : '待命'}</strong></div>
         <div><span>储备燃料</span><strong>{round(frame.fuel)} u</strong></div>
-        <div><span>运费收入</span><strong>{session.credits} CR</strong></div>
-        <button title="站内补给，耗时 6" disabled={Boolean(flight) || session.ship.fuel >= FUEL_CAPACITY} onClick={game.fuel}><Fuel size={16} /> 补给</button>
-        <button aria-label="重开游戏" title="重开游戏" disabled={Boolean(flight)} onClick={game.reset}><RotateCcw size={16} /></button>
+        <div><span>回收赏金</span><strong>{session.credits} CR</strong></div>
+        <div><span>回收 / 出动</span><strong>{session.salvaged} / {session.voyages}</strong></div>
+        <button title="站内补给，耗时 6" disabled={Boolean(flight) || session.fuel >= FUEL_CAPACITY} onClick={game.fuel}><Fuel size={16} /> 补给</button>
+        <button aria-label="重开" title="重开" disabled={Boolean(flight)} onClick={game.reset}><RotateCcw size={16} /></button>
       </div>
     </header>
     <div className="grid">
       <div className="column">
-        <OrbitPanel mode={state} time={time} target={voyage?.order.target ?? session.order?.target ?? null}
-          ship={frame} trail={trail} forecast={!voyage} />
-        <PlanPanel order={session.order} plan={session.plan} forecast={forecast} locked={Boolean(flight)}
-          onPlan={game.plan} onSuggest={game.suggest} onLaunch={game.launch} />
+        <OrbitPanel mode={mode} time={frame.time} target="dawn" frame={frame} trail={trail} bounds={bounds}
+          forecast={forecast} origin="dawn" satellitePresent={!session.recovered || Boolean(flight) || replaying} />
+        <PlanPanel plan={session.plan} preview={preview} fuel={session.fuel} locked={Boolean(flight)}
+          recovered={session.recovered} onPlan={game.plan} onSuggest={game.suggest} onLaunch={game.launch} />
+        {session.archive[0] && <div className="last-result">上一趟作业 <strong className={session.archive[0].result === 'salvaged' ? 'mint' : 'rose'}>
+          {RESULT_LABEL[session.archive[0].result]}</strong> · 耗油 {round(session.archive[0].fuelUsed)} u</div>}
       </div>
       <aside className="column">
-        <OrdersPanel active={session.order} port={session.ship.port} locked={Boolean(flight)}
-          last={session.archive?.result} onAccept={game.accept} onCancel={game.cancel} />
-        <CargoPanel ids={session.cargoIds} order={session.order} locked={Boolean(flight)} onToggle={game.cargo} />
-        <ReplayPanel voyage={session.archive} cursor={cursor} playing={game.playing} locked={Boolean(flight)}
-          onSeek={game.seek} onPlay={game.play} />
+        <SalvagePanel frame={frame} mode={mode} recovered={session.recovered && !flight && !replaying} />
+        <ReplayPanel pair={pair} compare={compare} cursor={cursor} playing={game.playing} locked={Boolean(flight)}
+          onCompare={game.compareTo} onSeek={game.seek} onPlay={game.play} />
       </aside>
     </div>
   </main>;

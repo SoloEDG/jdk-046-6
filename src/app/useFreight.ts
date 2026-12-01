@@ -1,32 +1,39 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { Contract, FlightPlan, Voyage } from '../shared/document';
-import { shipMass } from '../features/cargo';
-import { choosePlan, simulateVoyage } from '../features/maneuvers';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { TowPlan, Voyage } from '../shared/document';
+import { searchPlans, referenceRuns, type ReferencePair } from '../features/maneuvers/lib/burns';
+import { previewPlan, type Preview } from '../features/maneuvers/lib/preview';
 import { endTime, playbackTime, startTime } from '../features/replay';
-import { bookOrder, changeCargo, dockAndSettle, initialSession, refuel } from './operations';
+import { defaultCursor, type CompareKey } from '../features/replay/lib/compare';
+import { initialSession, refuel, settleVoyage, type Session } from './operations';
 
 export function useFreight() {
-  const [session, setSession] = useState(initialSession);
+  const [session, setSession] = useState<Session>(initialSession);
   const [flight, setFlight] = useState<Voyage | null>(null);
   const [clock, setClock] = useState(0);
+  const [compare, setCompare] = useState<CompareKey>('counterfactual');
   const [cursor, setCursor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
-  const mass = shipMass(session.cargoIds);
-  const forecast = useMemo(() => session.order ? simulateVoyage({
-    id: session.voyages + 1, order: session.order, plan: session.plan,
-    cargoIds: session.cargoIds, time: session.time, fuel: session.ship.fuel,
-  }) : null, [session]);
+
+  const preview: Preview = useMemo(
+    () => previewPlan(session.plan, session.time, session.fuel),
+    [session.plan, session.time, session.fuel],
+  );
+
+  // Both replay tabs share one epoch and one plan, so their burns line up and
+  // the only difference is the winch. A flown run is settled separately.
+  const pair: ReferencePair = useMemo(() => referenceRuns(0, initialSession.fuel), []);
 
   useEffect(() => {
     if (!flight) return;
     const start = performance.now();
+    const t0 = startTime(flight);
     let animation = 0;
     const advance = (now: number) => {
-      const time = playbackTime(flight, startTime(flight) + (now - start) * .025);
+      const time = playbackTime(flight, t0 + (now - start) * .03);
       setClock(time);
       if (time < endTime(flight)) animation = requestAnimationFrame(advance);
       else {
-        setSession(current => dockAndSettle(current, flight));
+        setSession(current => settleVoyage(current, flight));
         setFlight(null);
       }
     };
@@ -35,56 +42,72 @@ export function useFreight() {
   }, [flight]);
 
   useEffect(() => {
-    const archive = session.archive;
-    if (!playing || !archive) return;
+    if (!playing || flight) return;
+    const voyage = pair[compare];
     let previous = performance.now();
     let animation = 0;
     const advance = (now: number) => {
-      const elapsed = (now - previous) * .016;
+      const elapsed = (now - previous) * .02;
       previous = now;
-      setCursor(value => playbackTime(archive, (value ?? startTime(archive)) + elapsed));
+      setCursor(value => playbackTime(voyage, (value ?? startTime(voyage)) + elapsed));
       animation = requestAnimationFrame(advance);
     };
     animation = requestAnimationFrame(advance);
     return () => cancelAnimationFrame(animation);
-  }, [playing, session.archive]);
+  }, [playing, compare, pair, flight]);
 
   useEffect(() => {
-    if (session.archive && cursor !== null && cursor >= endTime(session.archive)) setPlaying(false);
-  }, [cursor, session.archive]);
+    if (cursor !== null && cursor >= endTime(pair[compare])) setPlaying(false);
+  }, [cursor, compare, pair]);
 
-  const seek = (value: number | null) => {
+  const edit = useCallback((action: (current: Session) => Session) => {
+    if (flight) return;
+    setSession(action);
+  }, [flight]);
+
+  const seek = useCallback((value: number | null) => {
     setPlaying(false);
     setCursor(value);
+  }, []);
+
+  const launch = () => {
+    if (flight || preview.trace.voyage.result !== 'salvaged') return;
+    const voyage: Voyage = { ...preview.trace.voyage, id: session.voyages + 1, source: 'log' };
+    setPlaying(false);
+    setCursor(null);
+    setClock(startTime(voyage));
+    setFlight(voyage);
   };
 
-  const edit = (action: (current: typeof session) => typeof session) => {
-    if (flight) return;
+  const suggest = () => {
+    const found = searchPlans({ startedAt: session.time, fuel: session.fuel });
+    found.sort((a, b) => a.fuelUsed - b.fuelUsed);
+    if (found[0]) edit(current => ({ ...current, plan: found[0].plan }));
+  };
+
+  const plan = (next: TowPlan) => {
     seek(null);
-    setSession(action);
+    edit(current => ({ ...current, plan: next }));
   };
 
   return {
-    session, flight, clock, cursor, playing, forecast, mass,
-    accept: (contract: Contract) => edit(current => bookOrder(current, contract)),
-    cancel: () => edit(current => ({ ...current, order: null })),
-    cargo: (id: string) => edit(current => changeCargo(current, id)),
-    plan: (plan: FlightPlan) => edit(current => ({ ...current, plan })),
-    suggest: () => edit(current => current.order
-      ? { ...current, plan: choosePlan(current.order, current.time, shipMass(current.cargoIds)) } : current),
-    fuel: () => edit(refuel),
-    reset: () => edit(() => initialSession),
-    launch: () => {
-      if (!forecast || flight) return;
-      seek(null);
-      setClock(startTime(forecast));
-      setFlight(forecast);
+    session, flight, clock, cursor, playing, preview, pair, compare,
+    compareTo: (key: CompareKey) => {
+      setPlaying(false);
+      setCompare(key);
+      setCursor(defaultCursor(pair[key]));
     },
     seek,
     play: () => {
-      if (!session.archive || flight) return;
-      if (cursor === null || cursor >= endTime(session.archive)) setCursor(startTime(session.archive));
+      if (flight) return;
+      const voyage = pair[compare];
+      if (cursor === null || cursor >= endTime(voyage)) setCursor(startTime(voyage));
       setPlaying(!playing);
     },
+    plan,
+    suggest,
+    launch,
+    fuel: () => edit(refuel),
+    reset: () => edit(() => initialSession),
   };
 }

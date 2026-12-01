@@ -1,5 +1,24 @@
-import type { FlightFrame, Voyage } from '../../../shared/document';
-import { blend, mix } from '../../../shared/geometry';
+import type { BodyState, FlightFrame, TetherState, TowPlan, Voyage } from '../../../shared/document';
+import { clamp } from '../../../shared/time';
+
+export const endTime = (voyage: Voyage) => voyage.frames.at(-1)!.time;
+export const startTime = (voyage: Voyage) => voyage.frames[0].time;
+export const playbackTime = (voyage: Voyage, time: number) => clamp(time, startTime(voyage), endTime(voyage));
+
+const blendBody = (a: BodyState, b: BodyState, t: number): BodyState => ({
+  position: { x: a.position.x + (b.position.x - a.position.x) * t, y: a.position.y + (b.position.y - a.position.y) * t },
+  velocity: { x: a.velocity.x + (b.velocity.x - a.velocity.x) * t, y: a.velocity.y + (b.velocity.y - a.velocity.y) * t },
+});
+
+function blendTether(a: TetherState, b: TetherState, t: number): TetherState {
+  if (a.attached !== b.attached) return t < .5 ? a : b;
+  return {
+    attached: a.attached,
+    length: a.length + (b.length - a.length) * t,
+    taut: t < .5 ? a.taut : b.taut,
+    reeling: t < .5 ? a.reeling : b.reeling,
+  };
+}
 
 export function sampleVoyage(voyage: Voyage, time: number): FlightFrame {
   const { frames } = voyage;
@@ -11,9 +30,9 @@ export function sampleVoyage(voyage: Voyage, time: number): FlightFrame {
   const fraction = (time - before.time) / (after.time - before.time);
   return {
     time,
-    position: blend(before.position, after.position, fraction),
-    velocity: blend(before.velocity, after.velocity, fraction),
-    fuel: mix(before.fuel, after.fuel, fraction),
-    mass: mix(before.mass, after.mass, fraction),
+    ship: blendBody(before.ship, after.ship, fraction),
+    satellite: blendBody(before.satellite, after.satellite, fraction),
+    fuel: before.fuel + (after.fuel - before.fuel) * fraction,
+    tether: blendTether(before.tether, after.tether, fraction),
   };
 }

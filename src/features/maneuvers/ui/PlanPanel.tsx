@@ -1,50 +1,76 @@
 import { Rocket, SlidersHorizontal, WandSparkles } from 'lucide-react';
-import type { ActiveOrder, FlightPlan, Voyage } from '../../../shared/document';
+import type { TowPlan, VoyageResult } from '../../../shared/document';
 import { round } from '../../../shared/geometry';
 import { formatTime } from '../../../shared/time';
-import { RESULT_LABEL } from '../../orders';
+import { RESULT_LABEL } from '../../../shared/document';
+import { MIN_ROPE } from '../model/constants';
 import { RangeField } from './RangeField';
 
 interface Props {
-  order: ActiveOrder | null;
-  plan: FlightPlan;
-  forecast: Voyage | null;
+  plan: TowPlan;
+  preview: {
+    fuelCost: number;
+    feasible: boolean;
+    trace: {
+      voyage: { result: VoyageResult; reason: string; dockAt: number | null };
+      milestones: { attach: number | null; reel: number | null; return: number | null; brake: number | null };
+    };
+  };
+  fuel: number;
   locked: boolean;
-  onPlan: (plan: FlightPlan) => void;
+  recovered: boolean;
+  onPlan: (plan: TowPlan) => void;
   onSuggest: () => void;
   onLaunch: () => void;
 }
 
-export function PlanPanel({ order, plan, forecast, locked, onPlan, onSuggest, onLaunch }: Props) {
-  const first = forecast?.frames[0];
-  const final = forecast?.frames.at(-1);
-  const dock = forecast?.events.find(event => event.kind === 'dock');
-  const cost = first && final ? first.fuel - final.fuel : 0;
-  const canLaunch = Boolean(order && forecast && !locked);
+export function PlanPanel({ plan, preview, fuel, locked, recovered, onPlan, onSuggest, onLaunch }: Props) {
+  const { voyage, milestones } = preview.trace;
+  const dock = voyage.dockAt;
+  const reelDone = milestones.reel !== null;
   return <section className="panel plan-panel">
-    <div className="panel-head"><h2><SlidersHorizontal size={16} /> 飞船机动</h2>
-      <button disabled={!order || locked} onClick={onSuggest}><WandSparkles size={14} /> 推荐方案</button>
+    <div className="panel-head"><h2><SlidersHorizontal size={16} /> 拖曳作业规划</h2>
+      <button disabled={locked || recovered} onClick={onSuggest}><WandSparkles size={14} /> 推荐方案</button>
     </div>
     <div className="panel-body">
-      <fieldset disabled={!order || locked}>
+      <fieldset disabled={locked || recovered}>
         <div className="range-grid">
-          <RangeField label="等待发射" value={plan.wait} min={0} max={70} step={.5} onChange={wait => onPlan({ ...plan, wait })} />
-          <RangeField label="转移时长" value={plan.coast} min={12} max={98} step={.5} onChange={coast => onPlan({ ...plan, coast })} />
-          <RangeField label="X 轴修正" value={plan.correction.x} min={-1} max={1} step={.1}
-            onChange={x => onPlan({ ...plan, correction: { ...plan.correction, x } })} />
-          <RangeField label="Y 轴修正" value={plan.correction.y} min={-1} max={1} step={.1}
-            onChange={y => onPlan({ ...plan, correction: { ...plan.correction, y } })} />
+          <RangeField label="等待发射" value={plan.wait} min={0} max={40} step={2} onChange={wait => onPlan({ ...plan, wait })} />
+          <RangeField label="拦截时长" value={plan.coast} min={16} max={36} step={2} onChange={coast => onPlan({ ...plan, coast })} />
+          <RangeField label="放绳长度" value={plan.rope} min={10} max={40} step={2} onChange={rope => onPlan({ ...plan, rope })} />
+          <RangeField label="松绳时长" value={plan.reelAt} min={0} max={48} step={2} onChange={reelAt => onPlan({ ...plan, reelAt })} />
+          <RangeField label="收绳耗时" value={plan.reelDur} min={2} max={20} step={1} onChange={reelDur => onPlan({ ...plan, reelDur })} />
+          <RangeField label="收绳后返航" value={plan.returnAt} min={12} max={56} step={2} onChange={returnAt => onPlan({ ...plan, returnAt })} />
+          <RangeField label="返航时长" value={plan.returnDur} min={24} max={56} step={2} onChange={returnDur => onPlan({ ...plan, returnDur })} />
         </div>
         <label className="check"><input type="checkbox" checked={plan.guidedBrake}
-          onChange={event => onPlan({ ...plan, guidedBrake: event.currentTarget.checked })} /> 交会制动</label>
+          onChange={event => onPlan({ ...plan, guidedBrake: event.currentTarget.checked })} /> 入环制动（匹配港口速度）</label>
       </fieldset>
+
+      <div className="tow-readout">
+        <div><span>锁绳</span><strong>{milestones.attach ? formatTime(milestones.attach) : '—'}</strong></div>
+        <div><span>收绳</span><strong>{milestones.reel ? formatTime(milestones.reel) : '不收绳'}</strong></div>
+        <div><span>卫星末端</span><strong>{reelDone ? '已收至 ' + MIN_ROPE + ' u' : '自由漂移'}</strong></div>
+      </div>
+
       <div className="launch">
         <div aria-live="polite" className="launch-metric">
-          <strong>{forecast ? round(cost) + ' u' : '—'}</strong>
-          <span>{forecast ? '预计耗油 · ' + (dock ? formatTime(dock.time) + ' · ' : '') + RESULT_LABEL[forecast.result] : '接单后生成航迹'}</span>
+          <strong className={preview.feasible ? '' : 'muted'}>{round(preview.fuelCost)} u</strong>
+          <span>{preview.feasible
+            ? '按牵引后轨迹预计耗油 · ' + formatTime(dock ?? 0) + ' 双端入环'
+            : RESULT_LABEL[voyage.result] + ' · ' + voyage.reason}</span>
         </div>
-        <button className="primary" disabled={!canLaunch} onClick={onLaunch}><Rocket size={17} /> 执行航程</button>
+        <button className="primary" disabled={locked || recovered || !preview.feasible} onClick={onLaunch}><Rocket size={17} /> 执行拖曳</button>
       </div>
+      <p className={`tow-hint ${preview.feasible ? 'ok' : 'bad'}`}>
+        {recovered
+          ? '云雀-7 已经回收完毕。可以查看回放，或点右上角重开，等待下一颗失效卫星。'
+          : preview.feasible
+          ? '预览按牵引后的实际轨迹计算：船与卫星在同一时刻满足港环条件才会计入成功。'
+          : voyage.result === 'outOfFuel' || preview.fuelCost > fuel
+            ? '本方案油量不足；先在港内补给（会消耗星系时钟）。'
+            : '当前方案不能把卫星带回：船端入环但卫星仍在环外、或卫星以过快速度扫过港环都不算回收。'}
+      </p>
     </div>
   </section>;
 }

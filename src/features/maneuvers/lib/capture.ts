@@ -1,17 +1,27 @@
-import type { FlightFrame, PortId } from '../../../shared/document';
+import type { BodyState, FlightFrame, PortId } from '../../../shared/document';
 import { length, sub } from '../../../shared/geometry';
 import { port, portState } from '../../orbits';
 
-export function proximity(frame: FlightFrame, target: PortId) {
-  const body = portState(target, frame.time);
+export interface Encounter {
+  distance: number;
+  speed: number;
+}
+
+export function encounter(body: BodyState, target: PortId, time: number): Encounter {
+  const station = portState(target, time);
   return {
-    distance: length(sub(frame.position, body.position)),
-    relativeSpeed: length(sub(frame.velocity, body.velocity)),
+    distance: length(sub(body.position, station.position)),
+    speed: length(sub(body.velocity, station.velocity)),
   };
 }
 
-export function canDock(frame: FlightFrame, target: PortId) {
+export function withinRing(body: BodyState, target: PortId, time: number): boolean {
   const station = port(target);
-  const { distance, relativeSpeed } = proximity(frame, target);
-  return distance <= station.captureRadius && relativeSpeed <= station.captureSpeed;
+  const { distance, speed } = encounter(body, target, time);
+  return distance <= station.captureRadius && speed <= station.captureSpeed;
+}
+
+/** Both ends of the tether must satisfy the berth condition on the same tick. */
+export function recovered(frame: FlightFrame, target: PortId): boolean {
+  return frame.tether.attached && withinRing(frame.ship, target, frame.time) && withinRing(frame.satellite, target, frame.time);
 }
